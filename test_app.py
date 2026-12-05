@@ -127,6 +127,45 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(len(self.dashboard()["events"]), 3)
 
 
+    def test_detail_and_import_audit_are_lead_scoped(self):
+        status, _ = self.fetch("/api/leads/99")
+        self.assertEqual(status, 404)
+        self.fetch("/api/webhook", DEMO)
+        status, record = self.fetch("/api/leads/7")
+        self.assertEqual(status, 200)
+        self.assertEqual(record["lead"]["company"], "Blueglass Ceramics")
+        self.assertEqual(record["tasks"], [])
+        self.assertEqual([event["kind"] for event in record["events"]], ["lead_added"])
+        self.assertTrue(all(event["lead_id"] == 7 for event in record["events"]))
+        self.assertEqual(self.fetch("/api/leads/1")[1]["events"], [])
+
+    def test_task_lifecycle_is_audited_and_completion_is_idempotent(self):
+        status, first = self.fetch("/api/leads/1/tasks", {"title": "  Send sample pricing  "})
+        self.assertEqual(status, 201)
+        task_id = first["id"]
+        record = self.fetch("/api/leads/1")[1]
+        self.assertEqual(record["tasks"][0]["title"], "Send sample pricing")
+        self.assertIsNone(record["tasks"][0]["completed_at"])
+        self.assertEqual(record["events"][0]["kind"], "task_created")
+        status, result = self.fetch(f"/api/leads/1/tasks/{task_id}/complete", {})
+        self.assertEqual((status, result["changed"]), (200, True))
+        record = self.fetch("/api/leads/1")[1]
+        self.assertIsNotNone(record["tasks"][0]["completed_at"])
+        self.assertEqual([event["kind"] for event in record["events"]], ["task_completed", "task_created"])
+        status, result = self.fetch(f"/api/leads/1/tasks/{task_id}/complete", {})
+        self.assertEqual((status, result["changed"]), (200, False))
+        self.assertEqual(self.fetch("/api/leads/1")[1], record)
+
+    def test_task_validation_and_lead_ownership(self):
+        self.assertEqual(self.fetch("/api/leads/99/tasks", {"title": "Follow up"})[0], 404)
+        self.assertEqual(self.fetch("/api/leads/1/tasks", {"title": "   "})[0], 422)
+        self.assertEqual(self.fetch("/api/leads/1/tasks", {"title": "x" * 121})[0], 422)
+        task_id = self.fetch("/api/leads/1/tasks", {"title": "Follow up"})[1]["id"]
+        self.assertEqual(self.fetch(f"/api/leads/2/tasks/{task_id}/complete", {})[0], 404)
+        self.assertIsNone(self.fetch("/api/leads/1")[1]["tasks"][0]["completed_at"])
+        self.assertEqual(self.fetch("/api/leads/2")[1]["tasks"], [])
+
+
 class PersistenceTest(unittest.TestCase):
     def test_reopen_preserves_receipts_and_does_not_reseed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -139,6 +178,43 @@ class PersistenceTest(unittest.TestCase):
             self.assertEqual(second.ingest(DEMO)[0], 200)
             self.assertEqual(len(second.snapshot()["leads"]), 7)
             self.assertEqual(len(second.snapshot()["events"]), 3)
+
+
+    def test_followups_survive_reopen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            filename = Path(temp) / "tasks.sqlite"
+            first = Store(filename)
+            status, values = first.add_task(2, {"title": "Send portfolio"})
+            self.assertEqual(status, 201)
+            first.complete_task(2, values["id"], {})
+            first.db.close()
+            second = Store(filename)
+            try:
+                _, detail = second.detail(2)
+                self.assertIsNotNone(detail["tasks"][0]["completed_at"])
+                self.assertEqual(detail["tasks"][0]["title"], "Send portfolio")
+                self.assertEqual([e["kind"] for e in detail["events"]], ["task_completed", "task_created"])
+            finally:
+                second.db.close()
+
+    def test_expanded_demo_is_opt_in_and_seeds_only_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            filename = Path(temp) / "expanded.sqlite"
+            first = Store(filename, expanded_demo=True)
+            snapshot = first.snapshot()
+            self.assertEqual(len(snapshot["leads"]), 42)
+            self.assertEqual({lead["stage"] for lead in snapshot["leads"]}, {"New", "Qualified", "Proposal", "Won"})
+            self.assertEqual(len({lead["email"] for lead in snapshot["leads"]}), 42)
+            self.assertEqual(first.detail(3)[1]["tasks"][0]["title"], "Confirm sample delivery address")
+            first.db.close()
+            second = Store(filename, expanded_demo=True)
+            try:
+                self.assertEqual(second.snapshot(), snapshot)
+                status, result = second.ingest(DEMO)
+                self.assertEqual((status, result["created"], result["duplicates"]), (201, 1, 1))
+                self.assertEqual(len(second.snapshot()["leads"]), 43)
+            finally:
+                second.db.close()
 
 
 if __name__ == "__main__":

@@ -23,6 +23,26 @@ SEED = [
 ]
 
 
+# Ordinal fixture addresses are reserved .example data; none are real accounts.
+EXTRA_ACCOUNTS = (
+    "Maple Threadworks", "Beacon Housewares", "Wren & Willow", "Aspen Field Goods",
+    "Dovetail Textiles", "Cinder Home", "Fernline Foods", "Pinecrest Paper",
+    "Clearbrook Tools", "Thistle Market", "Cobalt Atelier", "Hearthside Editions",
+    "Sprig & Stone", "Sable Press", "Osprey Hardware", "Sunnybank Goods",
+    "Clover & Loom", "Hollow Tree Coffee", "Redridge Outfitters", "Sandbar Storage",
+    "Mosslight Design", "Granite Orchard", "Coastline Roasters", "Saffron Desk",
+    "Ivy Ridge Supply", "Bramble Botanics", "Orchid Foundry", "Windrow Packaging",
+    "Shorebird Goods", "Glacier Note", "Elmcrest Glass", "Oakfield Furniture",
+    "Marigold Studio", "Foxglove Lighting", "Driftwood Paper", "Meridian Workshop",
+)
+GIVEN = ("Morgan", "Dev", "Noel", "Jamie", "Reese", "Nico", "Rowan", "Kit", "Taylor")
+FAMILY = ("Lane", "Patel", "Roy", "Stone", "Park", "Gupta", "Dale", "Shaw", "Grove")
+EXPANDED_STAGES = (
+    "Qualified", "New", "Proposal", "Qualified", "New", "Won", "Qualified",
+    "Proposal", "New", "Qualified", "Proposal", "New",
+)
+
+
 class Invalid(ValueError):
     """Client input failed validation."""
 
@@ -41,7 +61,7 @@ def tidy(value, label, limit=100):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, expanded_demo=False):
         self.lock = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -56,6 +76,13 @@ class Store:
             lead_id INTEGER REFERENCES leads(id),
             at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
           );
+          CREATE TABLE IF NOT EXISTS tasks(
+            id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id),
+            title TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+            completed_at TEXT
+          );
+          CREATE INDEX IF NOT EXISTS tasks_lead ON tasks(lead_id, id);
+          CREATE INDEX IF NOT EXISTS events_lead ON events(lead_id, id);
           CREATE TABLE IF NOT EXISTS deliveries(
             id TEXT PRIMARY KEY, canonical_payload TEXT NOT NULL, receipt TEXT NOT NULL
           );
@@ -66,6 +93,25 @@ class Store:
                     "INSERT INTO leads(company,contact,email,stage,owner) VALUES(?,?,?,?,?)", SEED
                 )
                 self.event(db, "seed", "Loaded six fictional contacts for the demo.")
+                if expanded_demo:
+                    self.expanded_seed(db)
+
+    def expanded_seed(self, db):
+        for index, company in enumerate(EXTRA_ACCOUNTS):
+            stage = EXPANDED_STAGES[index % len(EXPANDED_STAGES)]
+            owner = "Unassigned" if stage == "New" and index % 3 != 0 else OWNERS[(index % 3) + 1]
+            contact = f"{GIVEN[index % len(GIVEN)]} {FAMILY[(index // 2) % len(FAMILY)]}"
+            email = f"contact{index + 1:02d}@leadledger.example"
+            db.execute("INSERT INTO leads(company,contact,email,stage,owner) VALUES(?,?,?,?,?)",
+                       (company, contact, email, stage, owner))
+        self.event(db, "seed", "Expanded workspace to 42 fictional contacts.")
+        db.execute("INSERT INTO tasks(lead_id,title) VALUES(?,?)", (3, "Confirm sample delivery address"))
+        db.execute("INSERT INTO tasks(lead_id,title,completed_at) VALUES(?,?,datetime('now'))",
+                   (1, "Capture discovery notes"))
+        self.event(db, "task_completed", "Follow-up completed: Capture discovery notes.", 1)
+        self.event(db, "task_created", "Follow-up added: Confirm sample delivery address.", 3)
+        self.event(db, "stage", "Aster Workshop: Proposal → Won.", 4)
+        self.event(db, "owner", "Maple Threadworks: Unassigned → Avery.", 7)
 
     @contextmanager
     def transaction(self):
@@ -83,6 +129,43 @@ class Store:
                 "events": [dict(row) for row in db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 40")],
                 "owners": OWNERS, "stages": STAGES,
             }
+
+
+    def detail(self, key):
+        with self.transaction() as db:
+            lead = db.execute("SELECT * FROM leads WHERE id = ?", (key,)).fetchone()
+            if not lead:
+                return 404, {"error": "Lead not found."}
+            events = db.execute(
+                "SELECT * FROM events WHERE lead_id = ? ORDER BY id DESC LIMIT 60", (key,)
+            )
+            tasks = db.execute(
+                "SELECT * FROM tasks WHERE lead_id = ? ORDER BY completed_at IS NOT NULL, id DESC", (key,)
+            )
+            return 200, {"lead": dict(lead), "events": [dict(e) for e in events],
+                         "tasks": [dict(t) for t in tasks]}
+
+    def add_task(self, lead_id, body):
+        fields(body, ("title",))
+        title = tidy(body["title"], "Follow-up", 120)
+        with self.transaction() as db:
+            if not db.execute("SELECT 1 FROM leads WHERE id = ?", (lead_id,)).fetchone():
+                return 404, {"error": "Lead not found."}
+            task_id = db.execute("INSERT INTO tasks(lead_id,title) VALUES(?,?)", (lead_id,title)).lastrowid
+            self.event(db, "task_created", f"Follow-up added: {title}.", lead_id)
+            return 201, {"id": task_id}
+
+    def complete_task(self, lead_id, task_id, body):
+        fields(body, ())
+        with self.transaction() as db:
+            task = db.execute("SELECT * FROM tasks WHERE id = ? AND lead_id = ?", (task_id, lead_id)).fetchone()
+            if not task:
+                return 404, {"error": "Follow-up not found on this lead."}
+            if task["completed_at"] is not None:
+                return 200, {"changed": False}
+            db.execute("UPDATE tasks SET completed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?", (task_id,))
+            self.event(db, "task_completed", f"Follow-up completed: {task['title']}.", lead_id)
+            return 200, {"changed": True}
 
     def ingest(self, body):
         fields(body, ("delivery_id", "leads"))
@@ -142,7 +225,7 @@ class Store:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "LeadLedger/1.0"
+    server_version = "LeadLedger/2.0"
     assets = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
               "/app.js": ("app.js", "text/javascript")}
     protocol_version = "HTTP/1.0"
@@ -171,6 +254,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/dashboard":
             return self.respond(200, self.server.store.snapshot())
+        match = re.fullmatch(r"/api/leads/([1-9][0-9]{0,9})", path)
+        if match:
+            return self.respond(*self.server.store.detail(int(match[1])))
         if path in self.assets:
             filename, content_type = self.assets[path]
             return self.respond(200, (STATIC / filename).read_bytes(), content_type)
@@ -193,6 +279,12 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/leads/([1-9][0-9]{0,9})", path)
             if match:
                 return self.respond(*self.server.store.update(int(match[1]), body))
+            match = re.fullmatch(r"/api/leads/([1-9][0-9]{0,9})/tasks", path)
+            if match:
+                return self.respond(*self.server.store.add_task(int(match[1]), body))
+            match = re.fullmatch(r"/api/leads/([1-9][0-9]{0,9})/tasks/([1-9][0-9]{0,9})/complete", path)
+            if match:
+                return self.respond(*self.server.store.complete_task(int(match[1]), int(match[2]), body))
             return self.respond(404, {"error": "Not found."})
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             return self.respond(400, {"error": "Invalid JSON."})
@@ -200,9 +292,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(422, {"error": str(exc)})
 
 
-def create_server(port, database):
+def create_server(port, database, expanded_demo=False):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.store = Store(database)
+    server.store = Store(database, expanded_demo)
     return server
 
 
@@ -210,8 +302,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db", default="leadledger.sqlite3")
+    parser.add_argument("--expanded-demo", action="store_true", help="Seed 42 fictional leads in a fresh database")
     args = parser.parse_args()
-    server = create_server(args.port, args.db)
+    server = create_server(args.port, args.db, args.expanded_demo)
     print(f"LeadLedger demo: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()

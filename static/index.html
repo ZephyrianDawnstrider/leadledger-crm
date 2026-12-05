@@ -15,6 +15,7 @@
     <div class="rail-content"><p class="eyebrow">WORKSPACE</p>
       <nav aria-label="Workspace"><a class="active" href="#pipeline">◈ &nbsp; Pipeline</a><a href="#integrations">↗ &nbsp; Integrations</a><a href="#activity">≡ &nbsp; Activity</a></nav>
     </div>
+    <div class="rail-note"><div class="team-avatar">SO</div><div><strong>Sales Operations</strong><small>Demo workspace</small></div></div>
     <p class="demo-label"><span></span> Local demo workspace</p>
   </aside>
   <main>
@@ -26,9 +27,15 @@
     <div class="grid">
       <section class="panel pipeline" aria-labelledby="leads-heading">
         <header class="panel-head"><div><p class="eyebrow">PIPELINE</p><h2 id="leads-heading">Lead queue</h2></div>
-          <label class="filter">Filter <select id="stage-filter" aria-label="Filter by stage"><option value="">All stages</option></select></label>
+          <div class="view-switch" aria-label="Pipeline view"><button type="button" id="list-view" aria-pressed="true">List</button><button type="button" id="board-view" aria-pressed="false">Board</button></div>
         </header>
-        <div class="table-wrap"><table><thead><tr><th scope="col">Account / contact</th><th scope="col">Stage</th><th scope="col">Owner</th><th scope="col"><span class="sr-only">Edit</span></th></tr></thead><tbody id="lead-rows"></tbody></table></div>
+        <div class="queue-tools">
+          <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="lead-search" aria-label="Search leads" placeholder="Search company, contact or owner"></label>
+          <label class="filter"><select id="stage-filter" aria-label="Filter by stage"><option value="">All stages</option></select></label>
+        </div>
+        <div class="queue-meta"><span id="lead-count" aria-live="polite"></span><span>Sorted by latest</span></div>
+        <div class="table-wrap" id="table-view" tabindex="0" aria-label="Lead results"><table><thead><tr><th scope="col">Account / contact</th><th scope="col">Stage</th><th scope="col">Owner</th><th scope="col"><span class="sr-only">Edit</span></th></tr></thead><tbody id="lead-rows"></tbody></table></div>
+        <div id="stage-board" class="board" hidden></div>
       </section>
       <div class="side">
         <section class="panel integration" id="integrations" aria-labelledby="integration-heading">
@@ -46,7 +53,27 @@
     <footer>LeadLedger portfolio demo <span>·</span> Fictional organizations and contacts <span>·</span> Not for production</footer>
   </main>
 </div>
-<dialog id="editor">
+<dialog id="detail" aria-labelledby="detail-company">
+  <header class="detail-head">
+    <div><p class="eyebrow">LEAD RECORD</p><h2 id="detail-company">Lead details</h2><p id="detail-contact"></p></div>
+    <button type="button" id="detail-close" aria-label="Close lead details">×</button>
+  </header>
+  <div class="detail-meta"><div><span class="eyebrow">STAGE</span><div id="detail-stage"></div></div><div><span class="eyebrow">OWNER</span><strong id="detail-owner"></strong></div><button type="button" id="detail-edit">Edit lead</button></div>
+  <p id="detail-status" role="status"></p>
+  <section class="detail-section" aria-labelledby="followup-heading">
+    <div class="section-head"><h3 id="followup-heading">Follow-ups</h3><span id="task-count"></span></div>
+    <form id="task-form" class="task-form">
+      <input id="task-title" aria-label="Follow-up title" placeholder="e.g. Send sample pricing" maxlength="120" required>
+      <button type="submit" class="primary">Add follow-up</button>
+    </form>
+    <ul id="lead-tasks"></ul>
+  </section>
+  <section class="detail-section" aria-labelledby="history-heading">
+    <div class="section-head"><h3 id="history-heading">Lead history</h3><span>Most recent first</span></div>
+    <ol id="lead-events"></ol>
+  </section>
+</dialog>
+<dialog id="editor" aria-labelledby="edit-title">
   <form id="edit-form">
     <p class="eyebrow">PIPELINE CHANGE</p><h2 id="edit-title">Edit lead</h2>
     <label>Stage <select id="edit-stage"></select></label>
