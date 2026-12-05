@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="LeadLedger, a fictional integration-first CRM portfolio demo">
+<title>LeadLedger · Pipeline workspace</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="brand"><span class="mark" aria-hidden="true">L</span><span>LeadLedger<small>WORKSPACE</small></span></div>
+    <div class="rail-content"><p class="eyebrow">WORKSPACE</p>
+      <nav aria-label="Workspace"><a class="active" href="#pipeline">◈ &nbsp; Pipeline</a><a href="#integrations">↗ &nbsp; Integrations</a><a href="#activity">≡ &nbsp; Activity</a></nav>
+    </div>
+    <p class="demo-label"><span></span> Local demo workspace</p>
+  </aside>
+  <main>
+    <header class="top"><span>Workspace <b>/</b> Sales operations</span><span class="badge">● &nbsp; SYNTHETIC DATA</span></header>
+    <section class="hero" id="pipeline">
+      <div><p class="eyebrow">PIPELINE WORKSPACE</p><h1>Lead operations</h1><p>Bring inbound contacts into one pipeline. Track the changes that get them there.</p></div>
+    </section>
+    <div class="stats" id="stats" aria-label="Summary"></div>
+    <div class="grid">
+      <section class="panel pipeline" aria-labelledby="leads-heading">
+        <header class="panel-head"><div><p class="eyebrow">PIPELINE</p><h2 id="leads-heading">Lead queue</h2></div>
+          <label class="filter">Filter <select id="stage-filter" aria-label="Filter by stage"><option value="">All stages</option></select></label>
+        </header>
+        <div class="table-wrap"><table><thead><tr><th scope="col">Account / contact</th><th scope="col">Stage</th><th scope="col">Owner</th><th scope="col"><span class="sr-only">Edit</span></th></tr></thead><tbody id="lead-rows"></tbody></table></div>
+      </section>
+      <div class="side">
+        <section class="panel integration" id="integrations" aria-labelledby="integration-heading">
+          <div class="panel-head"><div><p class="eyebrow">INTEGRATIONS</p><h2 id="integration-heading">Inbound feed</h2></div><span class="tool-icon" aria-hidden="true">↗</span></div>
+          <p class="explain">Send a sandbox webhook with one existing contact and one new account. Replay it to see duplicate protection in action.</p>
+          <div class="buttons"><button type="button" class="primary" id="send">Send demo feed</button><button type="button" id="replay" disabled>Replay delivery</button></div>
+          <p id="receipt" class="receipt" role="status">Awaiting a sample delivery.</p>
+        </section>
+        <section class="panel activity" id="activity" aria-labelledby="activity-heading">
+          <div class="panel-head"><div><p class="eyebrow">AUDIT</p><h2 id="activity-heading">Recent activity</h2></div></div>
+          <ol id="event-list"></ol>
+        </section>
+      </div>
+    </div>
+    <footer>LeadLedger portfolio demo <span>·</span> Fictional organizations and contacts <span>·</span> Not for production</footer>
+  </main>
+</div>
+<dialog id="editor">
+  <form id="edit-form">
+    <p class="eyebrow">PIPELINE CHANGE</p><h2 id="edit-title">Edit lead</h2>
+    <label>Stage <select id="edit-stage"></select></label>
+    <label>Owner <select id="edit-owner"></select></label>
+    <p id="edit-status" role="status"></p>
+    <div class="buttons"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary">Save changes</button></div>
+  </form>
+</dialog>
+</body>
+</html>
