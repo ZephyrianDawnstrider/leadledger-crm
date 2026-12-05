@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 STAGES = ("New", "Qualified", "Proposal", "Won")
 OWNERS = ("Unassigned", "Avery", "Casey", "Jordan")
 STATIC = Path(__file__).resolve().with_name("static")
+ROLE_DATABASE_ID = 0x4C4C5233
 EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\Z")
 SEED = [
     ("Harborlight Studio", "Nora Chen", "nora@harborlight.example", "Qualified", "Avery"),
@@ -65,8 +66,25 @@ class Store:
         self.lock = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        if not getattr(self, "role_mode", False) and self.db.execute("PRAGMA application_id").fetchone()[0] == ROLE_DATABASE_ID:
+            self.db.close()
+            raise ValueError("A role workspace database cannot be opened by the legacy demo.")
+        self.db.execute("PRAGMA foreign_keys = ON")
+        role_mode = getattr(self, "role_mode", False)
+        if role_mode:
+            self.db.executescript("""
+              CREATE TABLE IF NOT EXISTS teams(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+              INSERT OR IGNORE INTO teams(id,name) VALUES(1,'North'),(2,'South');
+              CREATE TABLE IF NOT EXISTS leads(
+                id INTEGER PRIMARY KEY, company TEXT NOT NULL, contact TEXT NOT NULL,
+                email TEXT NOT NULL, stage TEXT NOT NULL, owner TEXT NOT NULL,
+                team_id INTEGER NOT NULL DEFAULT 1 REFERENCES teams(id),
+                amount_cents INTEGER NOT NULL DEFAULT 0 CHECK(amount_cents BETWEEN 0 AND 99999999),
+                last_activity_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                UNIQUE(team_id,email)
+              );
+            """)
         self.db.executescript("""
-          PRAGMA foreign_keys = ON;
           CREATE TABLE IF NOT EXISTS leads(
             id INTEGER PRIMARY KEY, company TEXT NOT NULL, contact TEXT NOT NULL,
             email TEXT NOT NULL UNIQUE, stage TEXT NOT NULL, owner TEXT NOT NULL
@@ -131,6 +149,10 @@ class Store:
             }
 
 
+    def touch_lead(self, db, key):
+        if getattr(self, "role_mode", False):
+            db.execute("UPDATE leads SET last_activity_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (key,))
+
     def detail(self, key):
         with self.transaction() as db:
             lead = db.execute("SELECT * FROM leads WHERE id = ?", (key,)).fetchone()
@@ -153,6 +175,7 @@ class Store:
                 return 404, {"error": "Lead not found."}
             task_id = db.execute("INSERT INTO tasks(lead_id,title) VALUES(?,?)", (lead_id,title)).lastrowid
             self.event(db, "task_created", f"Follow-up added: {title}.", lead_id)
+            self.touch_lead(db, lead_id)
             return 201, {"id": task_id}
 
     def complete_task(self, lead_id, task_id, body):
@@ -165,9 +188,10 @@ class Store:
                 return 200, {"changed": False}
             db.execute("UPDATE tasks SET completed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?", (task_id,))
             self.event(db, "task_completed", f"Follow-up completed: {task['title']}.", lead_id)
+            self.touch_lead(db, lead_id)
             return 200, {"changed": True}
 
-    def ingest(self, body):
+    def ingest(self, body, *, team_id=None):
         fields(body, ("delivery_id", "leads"))
         delivery = tidy(body["delivery_id"], "Delivery ID", 64)
         if not re.fullmatch(r"[A-Za-z0-9_-]+", delivery):
@@ -184,32 +208,40 @@ class Store:
                 raise Invalid("Provide a valid contact email address.")
             incoming.append((company, contact, email))
         payload = json.dumps(incoming, ensure_ascii=True, separators=(",", ":"))
+        scoped_delivery = f"team:{team_id}:{delivery}" if team_id is not None else delivery
         with self.transaction() as db:
-            previous = db.execute("SELECT * FROM deliveries WHERE id = ?", (delivery,)).fetchone()
+            previous = db.execute("SELECT * FROM deliveries WHERE id = ?", (scoped_delivery,)).fetchone()
             if previous:
                 if previous["canonical_payload"] != payload:
                     return 409, {"error": "That delivery ID is already bound to different content."}
                 return 200, {**json.loads(previous["receipt"]), "replayed": True}
             created, duplicates = 0, 0
             for company, contact, email in incoming:
-                cur = db.execute(
-                    "INSERT INTO leads(company, contact, email, stage, owner) VALUES(?,?,?,'New','Unassigned') "
-                    "ON CONFLICT(email) DO NOTHING", (company, contact, email),
-                )
+                if team_id is None:
+                    cur = db.execute(
+                        "INSERT INTO leads(company, contact, email, stage, owner) VALUES(?,?,?,'New','Unassigned') "
+                        "ON CONFLICT(email) DO NOTHING", (company, contact, email),
+                    )
+                else:
+                    cur = db.execute(
+                        "INSERT INTO leads(company,contact,email,stage,owner,team_id,last_activity_at) "
+                        "VALUES(?,?,?,'New','Unassigned',?,strftime('%Y-%m-%dT%H:%M:%SZ','now')) "
+                        "ON CONFLICT(team_id,email) DO NOTHING", (company, contact, email, team_id),
+                    )
                 if cur.rowcount:
                     created += 1
                     self.event(db, "lead_added", f"{company} added from delivery {delivery}.", cur.lastrowid)
                 else:
                     duplicates += 1
             result = {"delivery_id": delivery, "created": created, "duplicates": duplicates}
-            db.execute("INSERT INTO deliveries VALUES(?,?,?)", (delivery, payload, json.dumps(result)))
+            db.execute("INSERT INTO deliveries VALUES(?,?,?)", (scoped_delivery, payload, json.dumps(result)))
             self.event(db, "delivery", f"{delivery}: {created} created, {duplicates} duplicate(s) skipped.")
             return 201, {**result, "replayed": False}
 
-    def update(self, key, body):
+    def update(self, key, body, *, permitted_owners=OWNERS, amount_cents=None):
         fields(body, ("owner", "stage"))
         owner, stage = body["owner"], body["stage"]
-        if owner not in OWNERS or stage not in STAGES:
+        if owner not in permitted_owners or stage not in STAGES:
             raise Invalid("Select a listed stage and owner.")
         with self.transaction() as db:
             prior = db.execute("SELECT * FROM leads WHERE id=?", (key,)).fetchone()
@@ -217,11 +249,17 @@ class Store:
                 return 404, {"error": "Lead not found."}
             actual = [(field, prior[field], value) for field, value in (("owner", owner), ("stage", stage))
                       if prior[field] != value]
+            amount_changed = amount_cents is not None and prior["amount_cents"] != amount_cents
             if actual:
                 db.execute("UPDATE leads SET owner=?,stage=? WHERE id=?", (owner, stage, key))
                 for field, old, new in actual:
                     self.event(db, field, f"{prior['company']}: {old} → {new}.", key)
-            return 200, {"changed": bool(actual)}
+            if amount_changed:
+                db.execute("UPDATE leads SET amount_cents=? WHERE id=?", (amount_cents, key))
+                self.event(db, "amount", f"{prior['company']}: deal amount updated.", key)
+            if actual or amount_changed:
+                self.touch_lead(db, key)
+            return 200, {"changed": bool(actual) or amount_changed}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -230,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
               "/app.js": ("app.js", "text/javascript")}
     protocol_version = "HTTP/1.0"
 
-    def respond(self, status, body, content_type="application/json"):
+    def respond(self, status, body, content_type="application/json", *, headers=None):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
@@ -240,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("Referrer-Policy", "no-referrer")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -292,19 +332,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(422, {"error": str(exc)})
 
 
-def create_server(port, database, expanded_demo=False):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.store = Store(database, expanded_demo)
+def create_server(port, database, expanded_demo=False, *, role_mode=False):
+    if role_mode:
+        from rbac import WorkspaceHandler, WorkspaceStore
+        handler, store = WorkspaceHandler, WorkspaceStore(database)
+    else:
+        handler, store = Handler, Store(database, expanded_demo)
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.store = store
     return server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--db", default="leadledger.sqlite3")
-    parser.add_argument("--expanded-demo", action="store_true", help="Seed 42 fictional leads in a fresh database")
+    parser.add_argument("--db", help="SQLite path or :memory:")
+    parser.add_argument("--legacy-demo", action="store_true", help="Run the separate single-user v2 demo")
+    parser.add_argument("--expanded-demo", action="store_true", help="Use the expanded fictional fixture in legacy mode too")
     args = parser.parse_args()
-    server = create_server(args.port, args.db, args.expanded_demo)
+    database = args.db or ("leadledger.sqlite3" if args.legacy_demo else "leadledger-workspace.sqlite3")
+    try:
+        server = create_server(args.port, database, args.expanded_demo, role_mode=not args.legacy_demo)
+    except ValueError as exc:
+        parser.error(str(exc))
     print(f"LeadLedger demo: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()
