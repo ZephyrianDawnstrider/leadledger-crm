@@ -2,6 +2,8 @@
 
 LeadLedger is a local CRM portfolio project with **six separate role workspaces**, persisted in SQLite. It follows a fictional deal from a rep’s pipeline to a manager’s handoff and through invoicing and payment status. All data and credentials are made up. This is not a production CRM or a copy of any company system.
 
+[Watch the 63-second walkthrough](https://github.com/ZephyrianDawnstrider/leadledger-crm/releases/tag/v3.0.0-demo) · Follow a fictional deal from sales and manager handoff to invoicing, then see leadership, admin and HR workspaces.
+
 ![Manager team pipeline with scoped reporting](docs/workspace-manager.jpg)
 
 [Business head view](docs/workspace-leadership.jpg) · [Accounts view](docs/workspace-accounts.jpg)
